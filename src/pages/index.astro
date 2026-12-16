@@ -1,0 +1,82 @@
+---
+import "../styles.css";
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0D1117" />
+  <title>Reel Studio · Standalone</title>
+</head>
+<body>
+
+<header>
+  <div class="brand"><span class="mark">R<span>.</span></span><strong>Reel Studio</strong></div>
+  <div class="header-actions"><span class="local">Local only</span><button id="reset" class="secondary">Reset</button><button id="export" class="primary" disabled>Export MP4 <span aria-hidden="true">↗</span></button></div>
+</header>
+<main id="editor-panels">
+  <aside class="settings" aria-label="Content controls">
+    <nav aria-label="Editor panels"><button data-tab="content" aria-selected="true">Content</button><button data-tab="json" aria-selected="false">Template JSON</button></nav>
+    <section id="content" class="panel">
+      <div class="input-modes" role="group" aria-label="Source input mode"><button id="mode-fetch" aria-pressed="true">Fetch</button><button id="mode-manual" aria-pressed="false">Manual</button></div>
+      <div id="fetch-inputs">
+        <label for="reel-url" class="input-label">Instagram Reel URL</label>
+        <div class="source-link"><input id="reel-url" name="reel-url" type="url" placeholder="https://www.instagram.com/reel/…" autocomplete="off" spellcheck="false"><button id="fetch-reel" class="secondary" type="button">Fetch video</button></div>
+        <p class="muted source-note">Public Reels only. Existing downloads are reused.</p>
+        <details id="content-json" class="content-json" open>
+          <summary>JSON content</summary>
+          <label for="content-json-editor" class="sr">Content JSON</label>
+          <textarea id="content-json-editor" name="content-json" class="code" spellcheck="false" placeholder='{"category":"TECH:","tag":"UPDATE","headline":"Your headline","description":"Supporting line"}'></textarea>
+          <div class="button-row"><button id="content-json-apply" class="primary" type="button">Apply content</button><button id="content-json-import" class="secondary" type="button">Import JSON</button><button id="content-json-load" class="secondary" type="button">Load current</button></div>
+          <input type="file" id="content-json-file" accept=".json,application/json" hidden>
+          <div id="content-json-note" class="muted note" role="status"></div>
+        </details>
+      </div>
+      <div id="manual-inputs" hidden>
+        <section id="source-upload">
+          <label class="drop" id="drop" for="video-file" tabindex="0"><span class="upload-icon" aria-hidden="true">↑</span><strong id="file-title">Choose a video</strong><small id="file-meta">Drop a file or browse · up to 500 MiB</small></label>
+          <input type="file" id="video-file" accept="video/*,.mkv,.mov,.webm,.avi" hidden>
+        </section>
+        <h2>Text content</h2><div id="content-fields"></div>
+        <details class="formatting-help"><summary>Text formatting help</summary><p class="muted hint"><code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, <code>[label](url)</code> and entity tags are supported.</p></details>
+      </div>
+      <div id="source-note" class="muted note" role="status"></div>
+    </section>
+    <section id="json" class="panel" hidden>
+      <h2>Template JSON</h2><p class="muted">Full renderer configuration. Apply changes before exporting.</p>
+      <div class="button-row"><button id="import-json" class="secondary">Import JSON</button><button id="save-json" class="secondary">Save JSON</button></div>
+      <input type="file" id="json-file" accept=".json,application/json" hidden>
+      <label for="json-editor" class="sr">JSON configuration</label><textarea id="json-editor" spellcheck="false" class="code"></textarea>
+      <button id="apply-json" class="primary wide">Apply JSON</button><div id="json-note" class="muted" role="status"></div>
+    </section>
+  </aside>
+  <div class="panel-resizer" role="separator" aria-label="Resize content panel" aria-orientation="vertical" aria-valuemin="240" aria-valuemax="460" aria-valuenow="300" tabindex="0" data-resize="content"></div>
+  <section class="stage" aria-label="Live video preview">
+    <div class="stage-top"><button id="fullscreen" class="secondary" aria-label="Fullscreen preview" title="Fullscreen preview">⛶</button><span id="resolution-label" class="chip">1080 × 1920 · 30 fps</span></div>
+    <div class="preview-space"><div id="frame" class="frame">
+      <div class="empty-bg" id="empty-bg"><div class="empty-message"><span aria-hidden="true">▣</span><small>Choose a source to preview</small></div></div>
+      <video id="video" playsinline preload="metadata" hidden></video>
+      <img id="overlay" alt="Rendered text and gradient overlay">
+      <div id="preview-error" class="preview-error" hidden></div>
+    </div></div>
+    <div class="transport"><button id="play" class="secondary" disabled aria-label="Play or pause">▶</button><input id="seek" type="range" min="0" max="1000" value="0" disabled aria-label="Video position"><span id="time">0:00 / 0:00</span></div>
+    <div class="stage-bottom"><button id="overlay-export" class="secondary">Export PNG overlay</button></div>
+  </section>
+  <div class="panel-resizer" role="separator" aria-label="Resize style panel" aria-orientation="vertical" aria-valuemin="240" aria-valuemax="460" aria-valuenow="280" tabindex="0" data-resize="style"></div>
+  <aside id="design" class="style-settings" aria-label="Style and layout settings">
+    <h2 class="style-heading">Style &amp; layout</h2>
+    <h2>Theme</h2><div id="theme-fields" class="fields"></div>
+    <details open><summary>Typography &amp; colors</summary><div id="style-fields"></div></details>
+    <details><summary>Position &amp; spacing</summary><div id="layout-fields" class="fields"></div></details>
+    <details><summary>Gradient</summary><div id="gradient-fields" class="fields"></div></details>
+    <details><summary>Output</summary><div id="video-fields" class="fields"></div></details>
+    <details><summary>Formatting</summary><div id="format-fields" class="fields"></div></details>
+  </aside>
+</main>
+<footer><span id="status" role="status" aria-live="polite">Ready.</span><div id="progress-wrap" hidden role="group" aria-label="Export progress"><progress id="progress" max="100"></progress><span id="progress-label"></span><button id="export-cancel" class="secondary" type="button" hidden>Cancel</button></div><a id="download" hidden>Download result</a></footer>
+
+
+<script src="../client.js"></script>
+</body>
+</html>

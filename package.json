@@ -1,0 +1,17 @@
+{
+  "name": "reel-studio-standalone",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev --host 127.0.0.1",
+    "build": "astro build && node scripts/inline-single-file.mjs",
+    "preview": "astro preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "mediabunny": "^1.66.7"
+  },
+  "devDependencies": {
+    "astro": "^7.5.1"
+  }
+}
