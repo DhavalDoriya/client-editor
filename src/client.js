@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const pretty = (v) => JSON.stringify(v, null, 2);
 const names = ['category', 'tag', 'headline', 'description'];
-let config = clone(DEFAULT), activePreset = 'classic', file, videoURL, overlayURL, resultURL;
+let config = clone(DEFAULT), activePreset = 'classic', file, videoURL, overlayURL, resultURL, pendingTempCleanup = null;
 let timer, revision = 0, valid = false, busy = false, dirty = false, contentDirty = false;
 let conversion = null, activeXHR = null, progressPoll = null, helper = false, currentMode = 'auto', usingHelperExport = false, cancelRequested = false;
 let exportCapabilities = { mp4: null, webm: null }, exportCheck = 0, styleDrawerOpen = false, mobileLayout = false;
@@ -35,20 +35,21 @@ function setProgress(value, message) {
 }
 function showExportOverlay(message, cancellable = true) {
   const overlay = $('export-overlay'), dialog = overlay.querySelector('.export-dialog');
-  $('export-options-pane').hidden = true; $('export-progress-pane').hidden = false; dialog.setAttribute('aria-labelledby','export-progress-title');
+  $('export-options-pane').hidden = true; $('export-progress-pane').hidden = false; dialog.setAttribute('aria-labelledby','export-progress-title');dialog.setAttribute('aria-describedby','export-detail');
   dialog.classList.remove('is-complete', 'is-error'); $('export-mark').querySelector('.export-check').textContent = '✓';
-  $('export-progress-title').textContent = 'Preparing your export'; $('export-overlay-cancel').hidden = !cancellable; $('export-overlay-close').hidden = true;
+  $('export-progress-title').textContent = 'Preparing your export'; $('export-overlay-cancel').hidden = !cancellable; $('export-overlay-download').hidden = true; $('export-overlay-close').hidden = true;
   $('export-progress-bar').style.width = '0%'; $('export-progress-track').setAttribute('aria-valuenow', '0'); $('export-percent').textContent = '0%';
   overlay.hidden = false; setProgress(null, message); if(cancellable)$('export-overlay-cancel').focus();else $('export-progress-title').focus();
 }
-function finishExportOverlay(state, message) {
+function finishExportOverlay(state, message, downloadable = false) {
   const dialog = $('export-overlay').querySelector('.export-dialog');
   dialog.classList.remove('is-complete', 'is-error'); dialog.classList.add(state === 'complete' ? 'is-complete' : 'is-error');
   $('export-mark').querySelector('.export-check').textContent = state === 'complete' ? '✓' : state === 'cancelled' ? 'Ⅱ' : '×';
   $('export-progress-title').textContent = state === 'complete' ? 'Export complete' : state === 'cancelled' ? 'Export cancelled' : 'Export could not finish';
   $('export-detail').textContent = message; $('export-progress-stage').textContent = state === 'complete' ? 'Ready to download' : state === 'cancelled' ? 'Cancelled' : 'Needs attention';
   if (state === 'complete') { $('export-progress-track').classList.remove('is-indeterminate'); $('export-progress-track').setAttribute('aria-valuenow', '100'); $('export-progress-bar').style.width = '100%'; $('export-percent').textContent = '100%'; }
-  $('export-overlay-cancel').hidden = true; $('export-overlay-close').hidden = false; $('export-overlay-close').focus();
+  $('export-overlay-cancel').hidden = true; $('export-overlay-download').hidden = state !== 'complete' || !downloadable; $('export-overlay-close').hidden = false;
+  if(downloadable)$('export-overlay-download').focus();else $('export-overlay-close').focus();
 }
 function closeExportOverlay() { exportCheck++; $('export-overlay').hidden = true; $('export').focus(); }
 function openStyleDrawer(){
@@ -319,6 +320,7 @@ async function detectHelper(){
   if(location.protocol!=='http:'||!['localhost','127.0.0.1'].includes(location.hostname))return false;
   try{const r=await fetch('/api/defaults',{cache:'no-store'});return r.ok;}catch{return false;}
 }
+function supportsTemporaryFileStorage(){return typeof navigator.storage?.getDirectory==='function';}
 async function err(response){try{return (await response.json()).error||`HTTP ${response.status}`;}catch{return `HTTP ${response.status}`;}}
 async function downloadReel(){
   if(!helper){status('Instagram fetching needs the existing local Python helper. Start it and open its local Reel Studio page.',true);return;}
@@ -328,27 +330,28 @@ async function downloadReel(){
   }catch(e){status(e.message,true);}finally{$('fetch-reel').disabled=false;setBusy(false);}
 }
 function toBlob(canvas,type='image/png'){return new Promise((resolve,reject)=>canvas.toBlob((b)=>b?resolve(b):reject(Error('Could not encode image.')),type));}
-async function save(blob,name,handle=null){
-  if(handle){const writable=await handle.createWritable();await writable.write(blob);await writable.close();return true;}
-  if(resultURL)URL.revokeObjectURL(resultURL);resultURL=URL.createObjectURL(blob);const a=$('download');a.href=resultURL;a.download=name;a.hidden=false;a.click();return false;
+async function save(blob,name){
+  await prepareDownload(blob,name);$('download').click();return false;
+}
+async function prepareDownload(blob,name,cleanup=null){
+  let nextURL;
+  try{nextURL=URL.createObjectURL(blob);}catch(error){await cleanup?.();throw error;}
+  if(resultURL)URL.revokeObjectURL(resultURL);
+  if(pendingTempCleanup){await pendingTempCleanup().catch(()=>{});pendingTempCleanup=null;}
+  resultURL=nextURL;const footerLink=$('download'),popupLink=$('export-overlay-download');
+  footerLink.href=resultURL;footerLink.download=name;footerLink.textContent='Download result';footerLink.hidden=false;
+  popupLink.href=resultURL;popupLink.download=name;popupLink.textContent=`Download ${name}`;popupLink.hidden=false;
+  popupLink.onclick=()=>{popupLink.textContent=`Download ${name} again`;status(`Download started. Check your browser downloads for ${name}.`);};
+  pendingTempCleanup=cleanup;
 }
 async function exportOverlay(){
   if(!valid||busy)return;setBusy(true,false,false);showExportOverlay('Creating transparent PNG…',false);
-  try{const canvas=makeOverlayCanvas(config,config.video.width,config.video.height);await save(await toBlob(canvas),'overlay.png');setProgress(100,'Transparent PNG is ready.');finishExportOverlay('complete','The overlay PNG has been downloaded.');status('Transparent PNG exported on this device.');}
+  try{const canvas=makeOverlayCanvas(config,config.video.width,config.video.height);await prepareDownload(await toBlob(canvas),'overlay.png');setProgress(100,'Transparent PNG is ready.');finishExportOverlay('complete','Your overlay is ready. Click Download PNG to save it.',true);status('PNG overlay ready to download.');}
   catch(e){finishExportOverlay('error',e.message);status(e.message,true);}
   finally{setBusy(false);}
 }
-function chooseExportTarget(mode){
-  if(typeof window.showSaveFilePicker!=='function')return Promise.resolve(null);
-  const mp4={description:'MP4 video',accept:{'video/mp4':['.mp4']}},webm={description:'WebM video',accept:{'video/webm':['.webm']}};
-  const supportedTypes=mode==='auto'?[...(exportCapabilities.mp4?[mp4]:[]),...(exportCapabilities.webm?[webm]:[])]:[mode==='webm'?webm:mp4];
-  const types=supportedTypes.length?supportedTypes:[mp4];
-  const suggestedName=mode==='webm'||mode==='auto'&&!exportCapabilities.mp4&&exportCapabilities.webm?'reel.webm':'reel.mp4';
-  return window.showSaveFilePicker({suggestedName,types}).then((handle)=>({handle,kind:mode==='auto'?(handle.name.toLowerCase().endsWith('.webm')?'webm':'mp4'):mode==='ffmpeg'?'mp4':mode}));
-}
 function exportModeAvailable(mode){
-  const hasDirectSave=typeof window.showSaveFilePicker==='function';
-  const browserSizeOk=hasDirectSave||!file||file.size<=100*1048576;
+  const browserSizeOk=supportsTemporaryFileStorage()||!file||file.size<=100*1048576;
   if(mode==='mp4')return Boolean(exportCapabilities.mp4)&&browserSizeOk;
   if(mode==='webm')return Boolean(exportCapabilities.webm)&&browserSizeOk;
   if(mode==='ffmpeg')return helper;
@@ -357,8 +360,8 @@ function exportModeAvailable(mode){
 function updateExportChoices(){
   const labels={
     auto:exportModeAvailable('auto')?'Available · automatic fallback':'Unavailable · no usable encoder',
-    mp4:exportCapabilities.mp4?(typeof window.showSaveFilePicker==='function'||!file||file.size<=100*1048576?'Available on this device':'Needs direct file saving for this large source'):'Not supported at this resolution / frame rate',
-    webm:exportCapabilities.webm?(typeof window.showSaveFilePicker==='function'||!file||file.size<=100*1048576?'Available on this device':'Needs direct file saving for this large source'):'Not supported at this resolution / frame rate',
+    mp4:exportCapabilities.mp4?(supportsTemporaryFileStorage()||!file||file.size<=100*1048576?'Available on this device':'Needs temporary file storage for this large source'):'Not supported at this resolution / frame rate',
+    webm:exportCapabilities.webm?(supportsTemporaryFileStorage()||!file||file.size<=100*1048576?'Available on this device':'Needs temporary file storage for this large source'):'Not supported at this resolution / frame rate',
     ffmpeg:helper?'Available · local helper detected':'Unavailable · local helper not detected',
   };
   for(const mode of ['auto','mp4','webm','ffmpeg']){
@@ -373,11 +376,11 @@ function updateExportChoices(){
 async function openExportOptions(){
   if(!file||!valid||busy)return;
   closeStyleDrawer();const token=++exportCheck,overlay=$('export-overlay'),dialog=overlay.querySelector('.export-dialog');
-  $('export-progress-pane').hidden=true;$('export-options-pane').hidden=false;dialog.setAttribute('aria-labelledby','export-title');dialog.classList.remove('is-complete','is-error');
-  overlay.hidden=false;$('export-options-detail').textContent='Checking this device’s export support…';$('export-choice-list').disabled=true;$('export-start').disabled=true;
+  $('export-progress-pane').hidden=true;$('export-options-pane').hidden=false;dialog.setAttribute('aria-labelledby','export-title');dialog.setAttribute('aria-describedby','export-options-detail');dialog.classList.remove('is-complete','is-error');
+  overlay.hidden=false;$('export-overlay-download').hidden=true;$('export-options-detail').textContent='Checking this device’s export support…';$('export-choice-list').disabled=true;$('export-start').disabled=true;
   $('export-summary').textContent=`Output ${config.video.width} × ${config.video.height} · ${config.video.fps} fps · Source ${(file.size/1048576).toFixed(1)} MiB · Browser quality approx. CRF ${config.video.crf}; FFmpeg CRF ${config.video.crf} / ${config.video.preset} / ${config.video.threads} threads.`;
-  const hasDirectSave=typeof window.showSaveFilePicker==='function';
-  $('export-save-info').textContent=hasDirectSave?'A file destination picker is available. Browser renders stream directly to disk; FFmpeg output is received by the browser before saving.':'This browser downloads the finished file through memory. Browser export is limited to source videos under 100 MiB; use FFmpeg for larger files when available.';
+  const hasTemporaryStorage=supportsTemporaryFileStorage();
+  $('export-save-info').textContent=hasTemporaryStorage?'No save dialog appears before rendering. This browser can render to private temporary storage; when complete, click Download and the browser saves the file using its download settings.':'No save dialog appears before rendering. This browser builds the output in memory; browser export is limited to source videos under 100 MiB. Use FFmpeg for larger files when available.';
   $('export-dialog-close').focus();
   if(!helper)helper=await detectHelper();
   if(token!==exportCheck||overlay.hidden)return;
@@ -394,6 +397,22 @@ async function supportedCodec(format){
   const codecNames=format==='mp4'?['avc']:['vp9','vp8'];
   return getFirstEncodableVideoCodec(codecNames,{width:config.video.width,height:config.video.height,frameRate:config.video.fps,quality:new Quality({bitrate:qualityBitrate()})});
 }
+async function createBrowserOutput(kind){
+  if(supportsTemporaryFileStorage()){
+    let directory,name;
+    try{
+      directory=await navigator.storage.getDirectory();
+      const id=globalThis.crypto?.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      name=`reel-studio-${id}.${kind==='webm'?'webm':'mp4'}`;
+      const handle=await directory.getFileHandle(name,{create:true});
+      const writable=await handle.createWritable();
+      return {target:new StreamTarget(writable,{chunked:true}),getBlob:async()=>handle.getFile(),cleanup:async()=>{try{await directory.removeEntry(name);}catch{}}};
+    }catch(error){if(directory&&name)try{await directory.removeEntry(name);}catch{}if(file.size>100*1048576)throw Error(`Could not prepare temporary browser storage for this large export. ${error.message}`);}
+  }
+  if(file.size>100*1048576)throw Error('This browser needs temporary file storage to export videos over 100 MiB. Use FFmpeg or a smaller source video.');
+  const target=new BufferTarget();
+  return {target,getBlob:async()=>{const data=target.buffer;if(!data)throw Error('The browser produced an empty video.');return new Blob([data],{type:kind==='webm'?'video/webm':'video/mp4'});},cleanup:null};
+}
 async function helperExport(){
   const bytes=new TextEncoder().encode(pretty(config)),prefix=new ArrayBuffer(4);new DataView(prefix).setUint32(0,bytes.length,false);
   return new Promise((resolve,reject)=>{
@@ -405,44 +424,44 @@ async function helperExport(){
     xhr.onerror=()=>{activeXHR=null;reject(Error('Local helper disconnected during export.'));};xhr.ontimeout=()=>{activeXHR=null;reject(Error('Export timed out.'));};xhr.onabort=()=>{activeXHR=null;reject(Error('Export cancelled.'));};xhr.send(new Blob([prefix,bytes,file]));
   });
 }
-async function browserExport(kind,destination=null){
+async function browserExport(kind){
   setProgress(null,`Checking ${kind.toUpperCase()} encoder…`);
   const format=kind==='webm'?new WebMOutputFormat():new Mp4OutputFormat();
   const codec=await supportedCodec(kind);if(!codec)throw Error(kind==='mp4'?'This device cannot encode MP4/H.264 at the selected size. Choose Automatic, WebM, or the FFmpeg helper.':'This device cannot encode WebM at the selected size. Choose Automatic or the FFmpeg helper.');
-  const saveDirectly=Boolean(destination);let target=destination?new StreamTarget(await destination.handle.createWritable(),{chunked:true}):new BufferTarget();
-  if(!saveDirectly&&file.size>100*1048576)throw Error('This browser cannot save a large export directly to disk. Use a browser with file saving support or a smaller source video.');
-  const input=new Input({formats:ALL_FORMATS,source:new BlobSource(file)}), output=new Output({format,target});
-  const width=config.video.width,height=config.video.height,canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;const ctx=canvas.getContext('2d',{alpha:false});
-  setProgress(null,'Preparing video and overlay…');
-  const conversion=await Conversion.init({input,output,tracks:'primary',video:{width,height,fit:config.video.fit,frameRate:config.video.fps,codec,quality:new Quality({bitrate:qualityBitrate()}),forceTranscode:true,hardwareAcceleration:'no-preference',processedWidth:width,processedHeight:height,process:(sample)=>{ctx.fillStyle='#000';ctx.fillRect(0,0,width,height);sample.draw(ctx,0,0,width,height);drawOverlay(ctx,config,width,height);return canvas;}},audio:{discard:config.video.mute}});
-  if(!conversion.isValid)throw Error(`This browser cannot render one or more tracks: ${conversion.discardedTracks.map((x)=>x.reason).join(', ')}`);
-  window.activeConversion=conversion;conversion.onProgress=(progress)=>setProgress(progress*100,`Rendering on this device · ${Math.round(progress*100)}%`);
-  try{await conversion.execute();if(saveDirectly)return null;const data=output.target.buffer;if(!data)throw Error('The browser produced an empty video.');return new Blob([data],{type:format.mimeType});}finally{window.activeConversion=null;}
+  setProgress(null,'Preparing private temporary storage…');const outputTarget=await createBrowserOutput(kind);
+  try{
+    const input=new Input({formats:ALL_FORMATS,source:new BlobSource(file)}), output=new Output({format,target:outputTarget.target});
+    const width=config.video.width,height=config.video.height,canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;const ctx=canvas.getContext('2d',{alpha:false});
+    setProgress(null,'Preparing video and overlay…');
+    const conversion=await Conversion.init({input,output,tracks:'primary',video:{width,height,fit:config.video.fit,frameRate:config.video.fps,codec,quality:new Quality({bitrate:qualityBitrate()}),forceTranscode:true,hardwareAcceleration:'no-preference',processedWidth:width,processedHeight:height,process:(sample)=>{ctx.fillStyle='#000';ctx.fillRect(0,0,width,height);sample.draw(ctx,0,0,width,height);drawOverlay(ctx,config,width,height);return canvas;}},audio:{discard:config.video.mute}});
+    if(!conversion.isValid)throw Error(`This browser cannot render one or more tracks: ${conversion.discardedTracks.map((x)=>x.reason).join(', ')}`);
+    window.activeConversion=conversion;conversion.onProgress=(progress)=>setProgress(progress*100,`Rendering on this device · ${Math.round(progress*100)}%`);
+    await conversion.execute();return {blob:await outputTarget.getBlob(),cleanup:outputTarget.cleanup};
+  }catch(error){await outputTarget.cleanup?.();throw error;}finally{window.activeConversion=null;}
 }
 function exportVideo(){openExportOptions();}
 async function startVideoExport(){
-  if(!file||!valid||busy)return;cancelRequested=false;$('download').hidden=true;setBusy(true,true,false);showExportOverlay('Choose where to save your rendered video…');
+  if(!file||!valid||busy)return;cancelRequested=false;setBusy(true,true,false);showExportOverlay('Starting the selected render…');
   try{
-    const destination=await chooseExportTarget(currentMode);
     let mode=currentMode;
     if(mode==='auto'){
-      const candidates=destination?[destination.kind]:[];
-      if(!destination&&await supportedCodec('mp4'))candidates.push('mp4');
-      if(!destination&&await supportedCodec('webm'))candidates.push('webm');
+      const candidates=[];
+      if(await supportedCodec('mp4'))candidates.push('mp4');
+      if(await supportedCodec('webm'))candidates.push('webm');
       setProgress(null,'Checking available video encoders…');
       let lastError;
       for(const candidate of candidates){
-        try{const blob=await browserExport(candidate,destination);if(blob)await save(blob,candidate==='webm'?'reel.webm':'reel.mp4');setProgress(100,'Done');finishExportOverlay('complete',blob?`${candidate.toUpperCase()} is ready and downloading.`:`${candidate.toUpperCase()} was saved to your chosen location.`);status(blob?`${candidate.toUpperCase()} exported on this device.`:`${candidate.toUpperCase()} saved directly to disk.`);return;}
+        try{const result=await browserExport(candidate);const name=candidate==='webm'?'reel.webm':'reel.mp4';await prepareDownload(result.blob,name,result.cleanup);setProgress(100,'Ready to download');finishExportOverlay('complete',`${name} is ready. Click Download to save it.`,true);status(`${name} ready to download.`);return;}
         catch(error){if(error.message==='Export cancelled.')throw error;lastError=error;}
       }
-      if(helper){if(destination?.kind==='webm')throw Error('The local FFmpeg helper exports MP4. Choose an .mp4 destination to use it.');mode='ffmpeg';}
+      if(helper)mode='ffmpeg';
       else throw Error(lastError?`Browser export failed: ${lastError.message}`:'This device has no supported browser encoder. Start the local helper for FFmpeg export.');
     }
-    let blob,name;
+    let result,name;
     usingHelperExport=mode==='ffmpeg';
-    if(mode==='ffmpeg'){if(!helper)throw Error('FFmpeg export needs the local Python helper.');setProgress(null,'Sending source to the FFmpeg helper…');blob=await helperExport();name='reel.mp4';}
-    else {blob=await browserExport(mode,destination);name=mode==='webm'?'reel.webm':'reel.mp4';}
-    if(blob)await save(blob,name,destination?.handle||null);setProgress(100,'Done');finishExportOverlay('complete',blob?`${name.toUpperCase()} is ready and downloading.`:`${name.toUpperCase()} was saved to your chosen location.`);status(blob?`${name.toUpperCase()} exported ${mode==='ffmpeg'?'with FFmpeg':'on this device'}.`:`${name.toUpperCase()} saved directly to disk.`);
+    if(mode==='ffmpeg'){if(!helper)throw Error('FFmpeg export needs the local Python helper.');setProgress(null,'Rendering with the FFmpeg helper…');result={blob:await helperExport()};name='reel.mp4';}
+    else {result=await browserExport(mode);name=mode==='webm'?'reel.webm':'reel.mp4';}
+    await prepareDownload(result.blob,name,result.cleanup);setProgress(100,'Ready to download');finishExportOverlay('complete',`${name} is ready. Click Download to save it.`,true);status(`${name} ready to download.`);
   }catch(e){const cancelled=cancelRequested||e.message==='Export cancelled.'||e.name==='AbortError';const message=cancelled?'Export cancelled.':e.message;finishExportOverlay(cancelled?'cancelled':'error',message);status(message,!cancelled);}finally{usingHelperExport=false;cancelRequested=false;setBusy(false);}
 }
 function cancelExport(){if(!busy)return;cancelRequested=true;if(window.activeConversion)window.activeConversion.cancel().catch(()=>{});if(activeXHR)activeXHR.abort();if(helper&&usingHelperExport)fetch('/api/cancel',{method:'POST',headers,body:'{}'}).catch(()=>{});status('Cancelling export…');}
@@ -473,7 +492,7 @@ function init(){
   $('export-dialog-close').onclick=closeExportOverlay;$('export-dialog-cancel').onclick=closeExportOverlay;
   document.querySelectorAll('input[name="export-mode"]').forEach((input)=>input.onchange=()=>setExportMode(input.value));
   $('export-overlay-cancel').onclick=cancelExport;$('export-overlay-close').onclick=closeExportOverlay;
-  $('export-overlay').onkeydown=(e)=>{if(e.key==='Escape'){e.preventDefault();if(busy){if(!$('export-overlay-cancel').hidden)cancelExport();}else closeExportOverlay();}if(e.key==='Tab'){const pane=$('export-progress-pane').hidden?$('export-options-pane'):$('export-progress-pane'),focusables=[...pane.querySelectorAll('button:not([hidden]):not(:disabled),input:not(:disabled)')].filter((el)=>el.getClientRects().length>0);if(focusables.length&&e.shiftKey&&document.activeElement===focusables[0]){e.preventDefault();focusables.at(-1).focus();}else if(focusables.length&&!e.shiftKey&&document.activeElement===focusables.at(-1)){e.preventDefault();focusables[0].focus();}}};
+  $('export-overlay').onkeydown=(e)=>{if(e.key==='Escape'){e.preventDefault();if(busy){if(!$('export-overlay-cancel').hidden)cancelExport();}else closeExportOverlay();}if(e.key==='Tab'){const pane=$('export-progress-pane').hidden?$('export-options-pane'):$('export-progress-pane'),focusables=[...pane.querySelectorAll('button:not([hidden]):not(:disabled),a[href]:not([hidden]),input:not(:disabled)')].filter((el)=>el.getClientRects().length>0);if(focusables.length&&e.shiftKey&&document.activeElement===focusables[0]){e.preventDefault();focusables.at(-1).focus();}else if(focusables.length&&!e.shiftKey&&document.activeElement===focusables.at(-1)){e.preventDefault();focusables[0].focus();}}};
   $('mobile-style-open').onclick=openStyleDrawer;$('mobile-style-close').onclick=closeStyleDrawer;$('style-backdrop').onclick=closeStyleDrawer;
   syncStyleDrawerMode();window.addEventListener('resize',syncStyleDrawerMode);
   $('design').onkeydown=(e)=>{if(e.key==='Escape'){e.preventDefault();closeStyleDrawer();}if(e.key==='Tab'&&styleDrawerOpen){const focusables=[...$('design').querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary, [tabindex="0"]')].filter((el)=>el.getClientRects().length>0);if(focusables.length&&e.shiftKey&&document.activeElement===focusables[0]){e.preventDefault();focusables.at(-1).focus();}else if(focusables.length&&!e.shiftKey&&document.activeElement===focusables.at(-1)){e.preventDefault();focusables[0].focus();}}};
@@ -486,7 +505,7 @@ function init(){
     handle.onpointermove=(e)=>{if(start)set(start.width+(e.clientX-start.x)*(key==='content'?1:-1));};
     handle.onpointerup=handle.onpointercancel=()=>{start=undefined;try{localStorage.setItem(`reel-panel-${key}`,String(width));}catch{}};
   }
-  window.addEventListener('pagehide',()=>{clearTimeout(timer);for(const url of [videoURL,overlayURL,resultURL])if(url)URL.revokeObjectURL(url);});
+  window.addEventListener('pagehide',()=>{clearTimeout(timer);for(const url of [videoURL,overlayURL,resultURL])if(url)URL.revokeObjectURL(url);pendingTempCleanup?.().catch(()=>{});});
 }
 function transport(){const v=$('video');$('play').disabled=!Number.isFinite(v.duration);$('seek').disabled=$('play').disabled;$('seek').value=v.duration?1000*v.currentTime/v.duration:0;$('time').textContent=`${fmt(v.currentTime)} / ${fmt(v.duration)}`;$('play').textContent=v.paused?'▶':'Ⅱ';}
 function fmt(s){return Number.isFinite(s)?`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`:'0:00';}
