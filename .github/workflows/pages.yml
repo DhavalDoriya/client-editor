@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  pages: read
 
 concurrency:
   group: pages-${{ github.workflow }}-${{ github.ref }}
